@@ -136,11 +136,24 @@ impl Journal {
         while offset < end {
             match read_record(&mut reader) {
                 Ok(record) => apply(offset, record),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return self.recover_tail(offset);
+                }
                 Err(e) => return Err(at_offset(offset, e)),
             }
             // Файл может быть прочитан с опережением. Берём позицию внутри буфера
             offset = reader.stream_position()?;
         }
+        Ok(())
+    }
+
+    fn recover_tail(&mut self, offset: u64) -> io::Result<()> {
+        self.file.set_len(offset)?;
+        self.file.sync_all()?;
+        let _ = writeln!(
+            io::stderr(),
+            "Оборванная запись отброшена, конец журнала на байте {offset}"
+        );
         Ok(())
     }
 
