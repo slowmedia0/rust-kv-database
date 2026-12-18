@@ -1,0 +1,9 @@
+[package]
+name = "rust-kv-database"
+version = "0.1.0"
+description = "Rust key-value database"
+edition = "2021"
+rust-version = "1.89"
+
+[dependencies]
+crc32fast = "1"

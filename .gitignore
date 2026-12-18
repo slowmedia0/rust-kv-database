@@ -1,0 +1,7 @@
+/target
+/data
+/data.kv
+
+*.kv.*.tmp
+/data-v2.kv
+/data-v1.bak
