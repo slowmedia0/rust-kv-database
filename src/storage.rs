@@ -4,7 +4,7 @@ mod tests;
 
 use record::{encode_record, read_record, Record};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"\0\0RKV2\r\n";
@@ -126,6 +126,22 @@ impl Journal {
         #[cfg(not(unix))]
         drop(self);
         std::fs::remove_file(path)
+    }
+
+    pub fn replay(&mut self, mut apply: impl FnMut(u64, Record)) -> io::Result<()> {
+        let end = self.file.metadata()?.len();
+        let mut offset = MAGIC.len() as u64;
+        self.file.seek(SeekFrom::Start(offset))?;
+        let mut reader = BufReader::new(&mut self.file);
+        while offset < end {
+            match read_record(&mut reader) {
+                Ok(record) => apply(offset, record),
+                Err(e) => return Err(at_offset(offset, e)),
+            }
+            // Файл может быть прочитан с опережением. Берём позицию внутри буфера
+            offset = reader.stream_position()?;
+        }
+        Ok(())
     }
 
     /// Возвращает смещение начала записи для индекса

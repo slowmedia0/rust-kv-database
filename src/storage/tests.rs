@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn failed_directory_sync_blocks_writes_until_reopen() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("rust-kv-database-sync-{}", std::process::id()));
+    let mut journal = Journal::create(&path)?;
+    let offset = journal.append("x", Some("old"))?;
+    // Обычный файл не может быть родительским каталогом
+    assert!(journal.sync_directory(&path.join("missing/data")).is_err());
+    assert!(journal.append("x", Some("new")).is_err());
+    assert!(journal.sync().is_err());
+    assert_eq!(journal.read_at(offset)?.value.as_deref(), Some("old"));
+    drop(journal);
+
+    let mut db = crate::Database::open(&path)?;
+    assert_eq!(db.get("x")?.as_deref(), Some("old"));
+    db.set("x", "new")?;
+    drop(db);
+    std::fs::remove_file(path)
+}
+
 #[test]
 fn reopen_and_read_by_offset() -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("rust-kv-database-log-{}", std::process::id()));
