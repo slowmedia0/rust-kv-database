@@ -7,3 +7,7 @@ rust-version = "1.89"
 
 [dependencies]
 crc32fast = "1"
+
+[[bench]]
+name = "operations"
+harness = false
