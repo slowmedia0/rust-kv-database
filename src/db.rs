@@ -1,10 +1,11 @@
-use crate::storage::Journal;
+use crate::storage::{create_temp, Journal};
 use std::collections::HashMap;
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 /// Открытый журнал и индекс смещений последних значений ключей
 pub struct Database {
+    path: PathBuf,
     journal: Journal,
     index: HashMap<String, u64>,
 }
@@ -26,7 +27,11 @@ impl Database {
                 index.remove(&record.key);
             }
         })?;
-        Ok(Self { journal, index })
+        Ok(Self {
+            path,
+            journal,
+            index,
+        })
     }
 
     /// Записывает UTF-8 значение и обновляет индекс после синхронизации файла
@@ -61,5 +66,46 @@ impl Database {
         let mut keys: Vec<_> = self.index.keys().map(String::as_str).collect();
         keys.sort_unstable();
         keys
+    }
+
+    /// Перезаписывает журнал, оставляя только последние значения
+    /// При ошибке синхронизации каталога новый файл уже мог заменить старый
+    pub fn compact(&mut self) -> io::Result<()> {
+        self.journal.sync()?;
+        let (tmp, mut next) = create_temp(&self.path)?;
+        match self.replace_journal(&mut next, &tmp) {
+            Ok(index) => {
+                self.journal = next;
+                self.index = index;
+                // После rename даже при ошибке синхронизации нужны уже новые смещения
+                self.journal.sync_directory(&self.path)
+            }
+            Err(error) => {
+                let _ = next.remove_temp(&tmp);
+                Err(error)
+            }
+        }
+    }
+
+    fn replace_journal(
+        &mut self,
+        next: &mut Journal,
+        tmp: &Path,
+    ) -> io::Result<HashMap<String, u64>> {
+        let mut index = HashMap::new();
+        for (key, &offset) in &self.index {
+            let value = self.journal.read_value(key, offset)?;
+            let pos = next.append_to_batch(key, Some(&value))?;
+            index.insert(key.clone(), pos);
+        }
+        next.sync()?;
+        // Блокировка привязана к открытому файлу, а rename работает с именами
+        #[cfg(unix)]
+        {
+            next.check_path(tmp)?;
+            self.journal.check_path(&self.path)?;
+        }
+        fs::rename(tmp, &self.path)?;
+        Ok(index)
     }
 }

@@ -1,11 +1,11 @@
-pub mod record;
+mod record;
 #[cfg(test)]
 mod tests;
 
 use record::{encode_record, read_record, Record};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"\0\0RKV2\r\n";
 
@@ -209,4 +209,22 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+pub fn create_temp(path: &Path) -> io::Result<(PathBuf, Journal)> {
+    // После сбоя PID может повториться. Занятые имена пропускаем
+    for attempt in 0..32 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}.{attempt}.tmp", std::process::id()));
+        let tmp = PathBuf::from(name);
+        match Journal::create(&tmp) {
+            Ok(journal) => return Ok((tmp, journal)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "все имена временного журнала заняты",
+    ))
 }

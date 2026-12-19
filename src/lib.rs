@@ -1,5 +1,5 @@
 mod db;
-pub mod storage;
+mod storage;
 
 pub use db::Database;
 

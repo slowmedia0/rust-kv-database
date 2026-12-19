@@ -65,6 +65,7 @@ fn byte_limits_include_multibyte_strings() -> io::Result<()> {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         assert_eq!(fs::metadata(path)?.len(), before);
+        db.compact()?;
         drop(db);
         assert_eq!(Database::open(path)?.get(&key)?, Some(value));
         Ok(())
@@ -99,6 +100,8 @@ fn index_matches_reference_after_repeated_rewrites() -> io::Result<()> {
                 }
             }
 
+            // Порядок обхода HashMap и смещения после каждой перезаписи могут меняться
+            db.compact()?;
             check(&mut db, &expected)?;
             drop(db);
             db = Database::open(path)?;

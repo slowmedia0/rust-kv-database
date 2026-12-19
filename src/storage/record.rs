@@ -7,7 +7,7 @@ const MARKER: &[u8; 4] = b"REC2";
 const DELETED: u32 = u32::MAX;
 
 #[derive(Debug, PartialEq)]
-pub struct Record {
+pub(crate) struct Record {
     pub key: String,
     pub value: Option<String>,
 }
@@ -42,7 +42,7 @@ fn expect_bytes(
     Ok(())
 }
 
-pub fn encode_record(key: &str, value: Option<&str>) -> io::Result<Vec<u8>> {
+pub(super) fn encode_record(key: &str, value: Option<&str>) -> io::Result<Vec<u8>> {
     if key.is_empty() || key.len() > u16::MAX as usize || value.is_some_and(|v| v.len() > MAX_VALUE)
     {
         return Err(io::Error::new(
@@ -69,7 +69,7 @@ fn record_header(key_len: u16, value_len: u32) -> [u8; 10] {
     header
 }
 
-pub fn read_record(reader: &mut impl Read) -> io::Result<Record> {
+pub(super) fn read_record(reader: &mut impl Read) -> io::Result<Record> {
     expect_bytes(reader, MARKER, "неверная метка записи")?;
     let (key_len, value_len) = read_lengths(reader)?;
     let header = record_header(key_len, value_len);
