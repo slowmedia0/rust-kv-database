@@ -1,0 +1,9 @@
+services:
+  db:
+    build: .
+    stdin_open: true
+    volumes:
+      - data:/data
+
+volumes:
+  data:
