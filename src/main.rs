@@ -1,50 +1,77 @@
-use rust_kv_database::Database;
-use std::io::{self, BufRead, IsTerminal, Write};
+use rust_kv_database::{Database, MAX_VALUE};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+
+const MAX_LINE: usize = "SET  ".len() + u16::MAX as usize + MAX_VALUE;
 
 fn main() -> io::Result<()> {
     let mut db = Database::open("data.kv")?;
     let stdin = io::stdin();
     let interactive = stdin.is_terminal();
-    let mut lines = stdin.lock().lines();
+    let mut input = stdin.lock();
+    let mut out = io::stdout().lock();
+    let mut bytes = Vec::new();
     loop {
         if interactive {
-            print!("kv> ");
-            io::stdout().flush()?;
+            write!(out, "kv> ")?;
+            out.flush()?;
         }
-        let Some(line) = lines.next() else { break };
-        let line = line?;
-        if line == "EXIT" {
+        bytes.clear();
+        // Два дополнительных байта нужны для CRLF
+        let mut line = input.by_ref().take((MAX_LINE + 2) as u64);
+        if line.read_until(b'\n', &mut bytes)? == 0 {
             break;
         }
-        if !line.is_empty() {
-            execute(&mut db, &line)?;
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        } else if bytes.len() > MAX_LINE {
+            input.skip_until(b'\n')?;
+        }
+        if bytes.len() > MAX_LINE {
+            writeln!(out, "ERR size")?;
+            continue;
+        }
+        match std::str::from_utf8(&bytes) {
+            Ok("EXIT") => break,
+            Ok("") => continue,
+            Ok(command) => execute(&mut db, command, &mut out)?,
+            Err(_) => writeln!(out, "ERR utf8")?,
         }
     }
-    Ok(())
+    out.flush()
 }
 
-fn execute(db: &mut Database, line: &str) -> io::Result<()> {
+fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()> {
     // Всё после второго пробела относится к значению
     let mut parts = line.splitn(3, ' ');
     let command = parts.next().unwrap_or_default();
-    match (command, parts.next(), parts.next()) {
-        ("SET", Some(key), Some(value)) if !key.is_empty() => {
+    let key = parts.next();
+    let value = parts.next();
+    if key.is_some_and(|k| k.len() > u16::MAX as usize)
+        || value.is_some_and(|v| v.len() > MAX_VALUE)
+    {
+        return writeln!(out, "ERR size");
+    }
+    match (command, key, value) {
+        (_, Some(""), _) => writeln!(out, "ERR syntax"),
+        ("SET", Some(key), Some(value)) => {
             db.set(key, value)?;
-            println!("OK");
+            writeln!(out, "OK")
         }
-        ("GET", Some(key), None) if !key.is_empty() => match db.get(key)? {
-            Some(value) => println!("VALUE {value}"),
-            None => println!("MISSING"),
+        ("GET", Some(key), None) => match db.get(key)? {
+            Some(value) => writeln!(out, "VALUE {value}"),
+            None => writeln!(out, "MISSING"),
         },
-        ("DELETE", Some(key), None) if !key.is_empty() => {
-            println!("{}", if db.delete(key)? { "OK" } else { "MISSING" });
+        ("DELETE", Some(key), None) => {
+            writeln!(out, "{}", if db.delete(key)? { "OK" } else { "MISSING" })
         }
-        ("KEYS", None, None) => println!("KEYS {}", db.keys().join(" ")),
+        ("KEYS", None, None) => writeln!(out, "KEYS {}", db.keys().join(" ")),
         ("COMPACT", None, None) => {
             db.compact()?;
-            println!("OK");
+            writeln!(out, "OK")
         }
-        _ => println!("ERR syntax"),
+        _ => writeln!(out, "ERR syntax"),
     }
-    Ok(())
 }
