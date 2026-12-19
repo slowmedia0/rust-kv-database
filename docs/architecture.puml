@@ -1,0 +1,17 @@
+@startuml
+!include style.iuml
+left to right direction
+
+component "Консоль" as cli
+package "rust_kv_database" {
+  component "db" as db
+  component "storage" as storage
+  component "storage::record" as record
+}
+artifact "data.kv" as file
+
+cli ..> db : Database
+db ..> storage : Journal
+storage ..> record : encode_record()\nread_record()
+storage ..> file : чтение и запись
+@enduml

@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+hide empty methods
+hide circle
+left to right direction
+
+class JournalFile {
+  signature : byte[8]
+}
+
+class RecordHeader {
+  marker : byte[4]
+  keyLength : u16
+  valueLength : u32
+  headerCRC : u32
+}
+
+class LogEntry {
+  key : byte[keyLength]
+  value : byte[0..*]
+  recordCRC : u32
+}
+
+JournalFile "1" *-- "0..*" LogEntry : entries
+LogEntry "1" *-- "1" RecordHeader : header
+@enduml

@@ -1,0 +1,37 @@
+@startuml
+!include style.iuml
+hide footbox
+
+boundary "Консоль" as cli
+participant "db : Database" as db
+participant "index : HashMap" as index
+participant "journal : Journal" as log
+participant "file : File" as file
+
+== SET x old ==
+cli -> db : set("x", "old")
+db -> log : append("x", Some("old"))
+log -> file : seek(End(0))
+file --> log : 8
+log -> file : write_all(&bytes)
+log -> file : sync_data()
+file --> log : Ok(())
+log --> db : Ok(8)
+db -> index : insert("x", 8)
+db --> cli : Ok(())
+
+== GET key ==
+cli -> db : get(key)
+db -> index : get(key)
+alt key = "x"
+  index --> db : Some(&8)
+  db -> log : read_value("x", 8)
+  log -> file : seek(Start(8))
+  log -> log : read_record(&mut file)
+  log --> db : Ok("old")
+  db --> cli : Ok(Some("old"))
+else key = "y"
+  index --> db : None
+  db --> cli : Ok(None)
+end
+@enduml

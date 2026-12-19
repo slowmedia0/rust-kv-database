@@ -1,0 +1,4 @@
+skinparam monochrome true
+skinparam shadowing false
+skinparam backgroundColor #FAFAFA
+skinparam classAttributeIconSize 0
