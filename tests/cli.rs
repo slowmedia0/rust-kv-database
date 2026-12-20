@@ -82,3 +82,53 @@ fn stats_survive_restart() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn snapshot_path_with_spaces() -> io::Result<()> {
+    common::with_file(|path| {
+        let dir = path.parent().unwrap();
+        let reply = session(
+            dir,
+            "IMPORT\nEXPORT \nSET x old\nEXPORT my copy.rks\nDELETE x\nIMPORT my copy.rks\nGET x\n",
+        )?;
+        assert_eq!(reply, "ERR syntax\nERR syntax\nOK\nOK\nOK\nOK\nVALUE old\n");
+        std::fs::remove_file(dir.join("my copy.rks"))
+    })
+}
+
+#[test]
+fn import_rejects_pairs_outside_cli_syntax() -> io::Result<()> {
+    common::with_file(|path| {
+        let dir = path.parent().unwrap();
+        assert_eq!(
+            session(dir, "SET a local\r\nSET b one\rtwo\nGET b\n")?,
+            "OK\nERR syntax\nMISSING\n"
+        );
+        let original = std::fs::read(path)?;
+        for (key, value) in [("b c", "ok"), ("b\nc", "ok"), ("b", "one\ntwo")] {
+            let source = dir.join("source.kv");
+            let mut db = rust_kv_database::Database::open(&source)?;
+            db.set("a", "new")?;
+            db.set(key, value)?;
+            db.export(dir.join("copy.rks"))?;
+            drop(db);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_rust-kv-database"))
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"IMPORT copy.rks\n")?;
+            let result = child.wait_with_output()?;
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("несовместима"));
+            assert_eq!(std::fs::read(path)?, original);
+            std::fs::remove_file(source)?;
+            std::fs::remove_file(dir.join("copy.rks"))?;
+        }
+        Ok(())
+    })
+}

@@ -141,6 +141,7 @@ fn compact_preserves_unexpected_tail() -> io::Result<()> {
         let before = fs::read(path)?;
         assert!(db.stats().is_err());
         assert!(db.compact().is_err());
+        assert!(db.export(path.with_extension("rks")).is_err());
         assert_eq!(fs::read(path)?, before);
         drop(db);
         let mut db = Database::open(path)?;
