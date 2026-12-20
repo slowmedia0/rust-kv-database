@@ -44,6 +44,28 @@ fn main() -> io::Result<()> {
 }
 
 fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()> {
+    if line.contains('\r') {
+        return writeln!(out, "ERR syntax");
+    }
+    if let Some((command @ ("EXPORT" | "IMPORT"), path)) = line.split_once(' ') {
+        if path.trim().is_empty() {
+            return writeln!(out, "ERR syntax");
+        }
+        if command == "EXPORT" {
+            db.export(path)?;
+        } else {
+            db.import_checked(path, |key, value| {
+                if key.contains([' ', '\r', '\n']) || value.contains(['\r', '\n']) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "пара из снимка несовместима с консолью",
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+        return writeln!(out, "OK");
+    }
     // Всё после второго пробела относится к значению
     let mut parts = line.splitn(3, ' ');
     let command = parts.next().unwrap_or_default();

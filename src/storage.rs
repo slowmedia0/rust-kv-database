@@ -1,4 +1,5 @@
 mod record;
+pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
 

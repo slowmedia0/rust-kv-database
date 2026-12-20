@@ -1,7 +1,12 @@
-use crate::storage::{create_temp, Journal};
+use crate::storage::{create_temp, snapshot, Journal};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
+
+struct Import {
+    file: fs::File,
+    validate: fn(&str, &str) -> io::Result<()>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stats {
@@ -99,10 +104,45 @@ impl Database {
     /// Перезаписывает журнал, оставляя только последние значения
     /// При ошибке синхронизации каталога новый файл уже мог заменить старый
     pub fn compact(&mut self) -> io::Result<()> {
+        self.rebuild(None)
+    }
+
+    /// Сохраняет актуальные пары в новый файл
+    pub fn export(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.journal.checked_size(&self.path)?;
+        snapshot::write(path.as_ref(), &self.index, &mut self.journal)
+    }
+
+    /// Ключи из снимка заменяют одноимённые ключи базы
+    pub fn import(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.import_checked(path, |_, _| Ok(()))
+    }
+
+    /// Ошибка проверки любой пары отменяет весь импорт
+    pub fn import_checked(
+        &mut self,
+        path: impl AsRef<Path>,
+        validate: fn(&str, &str) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
+        // Открытие FIFO на чтение может заблокировать процесс до появления писателя
+        if !fs::metadata(path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ожидался обычный файл снимка",
+            ));
+        }
+        self.rebuild(Some(Import {
+            file: fs::File::open(path)?,
+            validate,
+        }))
+    }
+
+    fn rebuild(&mut self, source: Option<Import>) -> io::Result<()> {
         self.journal.checked_size(&self.path)?;
         self.journal.sync()?;
         let (tmp, mut next) = create_temp(&self.path)?;
-        match self.replace_journal(&mut next, &tmp) {
+        match self.replace_journal(&mut next, &tmp, source) {
             Ok(index) => {
                 self.journal = next;
                 self.records = index.len() as u64;
@@ -122,10 +162,23 @@ impl Database {
         &mut self,
         next: &mut Journal,
         tmp: &Path,
+        source: Option<Import>,
     ) -> io::Result<HashMap<String, u64>> {
         let mut index = HashMap::new();
+        if let Some(Import { file, validate }) = source {
+            snapshot::read(file, |key, value| {
+                validate(&key, &value)?;
+                let pos = next.append_to_batch(&key, Some(&value))?;
+                index.insert(key, pos);
+                Ok(())
+            })?;
+        }
         for (key, &offset) in &self.index {
+            // Проверяем CRC даже у ключей, заменяемых при импорте
             let value = self.journal.read_value(key, offset)?;
+            if index.contains_key(key) {
+                continue;
+            }
             let pos = next.append_to_batch(key, Some(&value))?;
             index.insert(key.clone(), pos);
         }
