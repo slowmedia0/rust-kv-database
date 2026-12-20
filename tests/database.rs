@@ -110,3 +110,40 @@ fn index_matches_reference_after_repeated_rewrites() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[cfg(unix)]
+#[test]
+fn truncated_open_journal_rejects_append() -> io::Result<()> {
+    with_file(|path| {
+        let mut db = Database::open(path)?;
+        db.set("a", "old")?;
+        fs::OpenOptions::new().write(true).open(path)?.set_len(8)?;
+        assert!(db.set("b", "new").is_err());
+        assert!(db.delete("a").is_err());
+        assert_eq!(db.keys(), ["a"]);
+        assert_eq!(fs::metadata(path)?.len(), 8);
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn compact_preserves_unexpected_tail() -> io::Result<()> {
+    use std::io::Write;
+
+    with_file(|path| {
+        let mut db = Database::open(path)?;
+        db.set("a", "old")?;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)?
+            .write_all(b"REC")?;
+        let before = fs::read(path)?;
+        assert!(db.compact().is_err());
+        assert_eq!(fs::read(path)?, before);
+        drop(db);
+        let mut db = Database::open(path)?;
+        db.set("b", "new")?;
+        Ok(())
+    })
+}

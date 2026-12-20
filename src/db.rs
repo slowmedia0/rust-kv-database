@@ -34,10 +34,17 @@ impl Database {
         })
     }
 
+    fn append(&mut self, key: &str, value: Option<&str>) -> io::Result<u64> {
+        // После замены файла дескриптор по-прежнему указывает на старый журнал
+        self.journal.checked_size(&self.path)?;
+        let offset = self.journal.append(key, value)?;
+        Ok(offset)
+    }
+
     /// Записывает UTF-8 значение и обновляет индекс после синхронизации файла
     /// Ключ занимает от 1 до 65 535 байт, значение — до 1 МиБ
     pub fn set(&mut self, key: &str, value: &str) -> io::Result<()> {
-        let offset = self.journal.append(key, Some(value))?;
+        let offset = self.append(key, Some(value))?;
         self.index.insert(key.to_owned(), offset);
         Ok(())
     }
@@ -56,7 +63,7 @@ impl Database {
         if !self.index.contains_key(key) {
             return Ok(false);
         }
-        self.journal.append(key, None)?;
+        self.append(key, None)?;
         self.index.remove(key);
         Ok(true)
     }
@@ -71,6 +78,7 @@ impl Database {
     /// Перезаписывает журнал, оставляя только последние значения
     /// При ошибке синхронизации каталога новый файл уже мог заменить старый
     pub fn compact(&mut self) -> io::Result<()> {
+        self.journal.checked_size(&self.path)?;
         self.journal.sync()?;
         let (tmp, mut next) = create_temp(&self.path)?;
         match self.replace_journal(&mut next, &tmp) {
@@ -78,7 +86,8 @@ impl Database {
                 self.journal = next;
                 self.index = index;
                 // После rename даже при ошибке синхронизации нужны уже новые смещения
-                self.journal.sync_directory(&self.path)
+                self.journal.sync_directory(&self.path)?;
+                Ok(())
             }
             Err(error) => {
                 let _ = next.remove_temp(&tmp);
@@ -105,6 +114,7 @@ impl Database {
             next.check_path(tmp)?;
             self.journal.check_path(&self.path)?;
         }
+        self.journal.checked_size(&self.path)?;
         fs::rename(tmp, &self.path)?;
         Ok(index)
     }

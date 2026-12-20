@@ -78,10 +78,12 @@ fn compact_refuses_corrupt_live_record() -> io::Result<()> {
         *damaged.last_mut().unwrap() ^= 1;
         fs::write(path, &damaged)?;
 
-        for error in [db.get("b").unwrap_err(), db.compact().unwrap_err()] {
+        for error in [db.compact().unwrap_err(), db.get("b").unwrap_err()] {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains("смещению 33"));
         }
+        assert!(db.set("c", "next").is_err());
+        assert!(db.delete("a").is_err());
         assert_eq!(fs::read(path)?, damaged);
         assert_eq!(db.get("a")?.as_deref(), Some("intact"));
         assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
@@ -98,6 +100,10 @@ fn compact_preserves_replacement_file() -> io::Result<()> {
         let moved = path.with_extension("moved");
         fs::rename(path, &moved)?;
         fs::write(path, b"other file")?;
+        let before = fs::read(&moved)?;
+        assert!(db.set("x", "lost").is_err());
+        assert!(db.delete("x").is_err());
+        assert_eq!(fs::read(&moved)?, before);
 
         assert!(db.compact().is_err());
         assert_eq!(fs::read(path)?, b"other file");

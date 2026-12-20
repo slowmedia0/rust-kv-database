@@ -25,7 +25,8 @@ fn at_offset(offset: u64, error: io::Error) -> io::Error {
 
 pub struct Journal {
     file: File,
-    write_failed: bool,
+    writes_blocked: bool,
+    end: u64,
 }
 
 impl Journal {
@@ -47,7 +48,8 @@ impl Journal {
         let file = Self::options().create_new(true).open(path)?;
         let mut journal = Self {
             file,
-            write_failed: false,
+            writes_blocked: false,
+            end: MAGIC.len() as u64,
         };
         if let Err(error) = journal.init() {
             let _ = journal.remove_temp(path);
@@ -60,7 +62,8 @@ impl Journal {
         let file = Self::options().create(true).open(path)?;
         let mut journal = Self {
             file,
-            write_failed: false,
+            writes_blocked: false,
+            end: MAGIC.len() as u64,
         };
         journal.init()?;
         Ok(journal)
@@ -68,14 +71,22 @@ impl Journal {
 
     fn init(&mut self) -> io::Result<()> {
         let file = &mut self.file;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ожидался обычный файл журнала",
+            ));
+        }
         file.try_lock()?;
-        if file.metadata()?.len() == 0 {
+        let size = file.metadata()?.len();
+        if size == 0 {
             if let Err(error) = file.write_all(MAGIC).and_then(|_| file.sync_all()) {
                 // Возвращаем исходную нулевую длину, пока держим блокировку
                 file.set_len(0)?;
                 return Err(error);
             }
         } else {
+            self.end = size;
             let mut magic = [0; 8];
             file.read_exact(&mut magic)?;
             if &magic != MAGIC {
@@ -107,17 +118,33 @@ impl Journal {
         Ok(())
     }
 
+    pub fn checked_size(&self, path: &Path) -> io::Result<u64> {
+        #[cfg(unix)]
+        let size = self.checked_metadata(path)?.len();
+        #[cfg(not(unix))]
+        let size = std::fs::metadata(path)?.len();
+        self.check_end(size)?;
+        Ok(size)
+    }
+
+    fn check_end(&self, offset: u64) -> io::Result<()> {
+        if offset != self.end {
+            return Err(invalid("размер журнала изменился после открытия"));
+        }
+        Ok(())
+    }
+
     pub fn sync(&mut self) -> io::Result<()> {
-        if self.write_failed {
+        if self.writes_blocked {
             return Err(io::Error::other("откройте базу заново"));
         }
         self.file
             .sync_all()
-            .inspect_err(|_| self.write_failed = true)
+            .inspect_err(|_| self.writes_blocked = true)
     }
 
     pub fn sync_directory(&mut self, path: &Path) -> io::Result<()> {
-        sync_parent(path).inspect_err(|_| self.write_failed = true)
+        sync_parent(path).inspect_err(|_| self.writes_blocked = true)
     }
 
     pub fn remove_temp(self, path: &Path) -> io::Result<()> {
@@ -129,11 +156,10 @@ impl Journal {
     }
 
     pub fn replay(&mut self, mut apply: impl FnMut(u64, Record)) -> io::Result<()> {
-        let end = self.file.metadata()?.len();
         let mut offset = MAGIC.len() as u64;
         self.file.seek(SeekFrom::Start(offset))?;
         let mut reader = BufReader::new(&mut self.file);
-        while offset < end {
+        while offset < self.end {
             match read_record(&mut reader) {
                 Ok(record) => apply(offset, record),
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
@@ -149,6 +175,7 @@ impl Journal {
 
     fn recover_tail(&mut self, offset: u64) -> io::Result<()> {
         self.file.set_len(offset)?;
+        self.end = offset;
         self.file.sync_all()?;
         let _ = writeln!(
             io::stderr(),
@@ -160,23 +187,27 @@ impl Journal {
     /// Возвращает смещение начала записи для индекса
     pub fn append(&mut self, key: &str, value: Option<&str>) -> io::Result<u64> {
         let offset = self.append_to_batch(key, value)?;
-        self.write_failed = true;
+        self.writes_blocked = true;
         self.file.sync_data()?;
-        self.write_failed = false;
+        self.writes_blocked = false;
         Ok(offset)
     }
 
     // Синхронизацию выполняет вызывающий код после одной записи или всей серии
     pub fn append_to_batch(&mut self, key: &str, value: Option<&str>) -> io::Result<u64> {
-        if self.write_failed {
-            return Err(io::Error::other("после ошибки записи откройте базу заново"));
+        if self.writes_blocked {
+            return Err(io::Error::other(
+                "запись заблокирована, откройте базу заново",
+            ));
         }
         let bytes = encode_record(key, value)?;
         // После частичной записи новые данные нельзя дописывать до восстановления
-        self.write_failed = true;
+        self.writes_blocked = true;
         let offset = self.file.seek(SeekFrom::End(0))?;
+        self.check_end(offset)?;
         self.file.write_all(&bytes)?;
-        self.write_failed = false;
+        self.end += bytes.len() as u64;
+        self.writes_blocked = false;
         Ok(offset)
     }
 
@@ -186,6 +217,19 @@ impl Journal {
     }
 
     pub fn read_value(&mut self, key: &str, offset: u64) -> io::Result<String> {
+        let result = self.checked_value(key, offset);
+        if let Err(error) = &result {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) {
+                self.writes_blocked = true;
+            }
+        }
+        result
+    }
+
+    fn checked_value(&mut self, key: &str, offset: u64) -> io::Result<String> {
         let record = self.read_at(offset)?;
         match record.value {
             Some(value) if record.key == key => Ok(value),
@@ -212,19 +256,26 @@ fn sync_parent(_path: &Path) -> io::Result<()> {
 }
 
 pub fn create_temp(path: &Path) -> io::Result<(PathBuf, Journal)> {
+    create_near(path, Journal::create)
+}
+
+fn create_near<T>(
+    path: &Path,
+    create: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
     // После сбоя PID может повториться. Занятые имена пропускаем
     for attempt in 0..32 {
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{}.{attempt}.tmp", std::process::id()));
         let tmp = PathBuf::from(name);
-        match Journal::create(&tmp) {
-            Ok(journal) => return Ok((tmp, journal)),
+        match create(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "все имена временного журнала заняты",
+        "все имена временных файлов заняты",
     ))
 }
