@@ -89,7 +89,7 @@ fn snapshot_path_with_spaces() -> io::Result<()> {
         let dir = path.parent().unwrap();
         let reply = session(
             dir,
-            "IMPORT\nEXPORT \nSET x old\nEXPORT my copy.rks\nDELETE x\nIMPORT my copy.rks\nGET x\n",
+            "IMPORT\nEXPORT \nSET x old\n  EXPORT\t  my copy.rks  \nDELETE x\nIMPORT    my copy.rks\t\nGET x\n",
         )?;
         assert_eq!(reply, "ERR syntax\nERR syntax\nOK\nOK\nOK\nOK\nVALUE old\n");
         std::fs::remove_file(dir.join("my copy.rks"))
@@ -105,7 +105,12 @@ fn import_rejects_pairs_outside_cli_syntax() -> io::Result<()> {
             "OK\nERR syntax\nMISSING\n"
         );
         let original = std::fs::read(path)?;
-        for (key, value) in [("b c", "ok"), ("b\nc", "ok"), ("b", "one\ntwo")] {
+        for (key, value) in [
+            ("b c", "ok"),
+            ("b\tc", "ok"),
+            ("b\nc", "ok"),
+            ("b", "one\ntwo"),
+        ] {
             let source = dir.join("source.kv");
             let mut db = rust_kv_database::Database::open(&source)?;
             db.set("a", "new")?;
@@ -129,6 +134,30 @@ fn import_rejects_pairs_outside_cli_syntax() -> io::Result<()> {
             std::fs::remove_file(source)?;
             std::fs::remove_file(dir.join("copy.rks"))?;
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn command_whitespace_preserves_values() -> io::Result<()> {
+    common::with_file(|path| {
+        let dir = path.parent().unwrap();
+        let reply = session(
+            dir,
+            " \t\n  SET\t  city  Нижний  Новгород\t \r\n    GET   city \t\n\tKEYS  \n",
+        )?;
+        assert_eq!(reply, "OK\nVALUE  Нижний  Новгород\t \nKEYS city\n");
+        let reply = session(
+            dir,
+            concat!(
+                "SET x \nGET\tx\nGET city extra\nDELETE city extra\n",
+                "DELETE\t city  \n COMPACT \n STATS\t\n EXIT  \nGET x\n"
+            ),
+        )?;
+        assert_eq!(
+            reply,
+            "OK\nVALUE \nERR syntax\nERR syntax\nOK\nOK\nSTATS keys=1 records=1 bytes=27\n"
+        );
         Ok(())
     })
 }

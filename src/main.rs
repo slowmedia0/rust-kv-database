@@ -1,6 +1,7 @@
 use rust_kv_database::{Database, MAX_VALUE};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 
+const SEPARATORS: [char; 2] = [' ', '\t'];
 const MAX_LINE: usize = "SET  ".len() + u16::MAX as usize + MAX_VALUE;
 
 fn main() -> io::Result<()> {
@@ -34,9 +35,11 @@ fn main() -> io::Result<()> {
             continue;
         }
         match std::str::from_utf8(&bytes) {
-            Ok("EXIT") => break,
-            Ok("") => continue,
-            Ok(command) => execute(&mut db, command, &mut out)?,
+            Ok(line) => match line.trim_matches(SEPARATORS) {
+                "EXIT" => break,
+                "" => continue,
+                _ => execute(&mut db, line, &mut out)?,
+            },
             Err(_) => writeln!(out, "ERR utf8")?,
         }
     }
@@ -47,7 +50,11 @@ fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()
     if line.contains('\r') {
         return writeln!(out, "ERR syntax");
     }
-    if let Some((command @ ("EXPORT" | "IMPORT"), path)) = line.split_once(' ') {
+    let line = line.trim_start_matches(SEPARATORS);
+    let (command, args) = line.split_once(SEPARATORS).unwrap_or((line, ""));
+    let args = args.trim_start_matches(SEPARATORS);
+    if matches!(command, "EXPORT" | "IMPORT") {
+        let path = args.trim_end_matches(SEPARATORS);
         if path.trim().is_empty() {
             return writeln!(out, "ERR syntax");
         }
@@ -55,7 +62,7 @@ fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()
             db.export(path)?;
         } else {
             db.import_checked(path, |key, value| {
-                if key.contains([' ', '\r', '\n']) || value.contains(['\r', '\n']) {
+                if key.contains([' ', '\t', '\r', '\n']) || value.contains(['\r', '\n']) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "пара из снимка несовместима с консолью",
@@ -66,10 +73,14 @@ fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()
         }
         return writeln!(out, "OK");
     }
-    // Всё после второго пробела относится к значению
-    let mut parts = line.splitn(3, ' ');
-    let command = parts.next().unwrap_or_default();
-    let key = parts.next();
+    // После ключа SET пропускаем ровно один разделитель, остальное входит в значение
+    let args = if command == "SET" {
+        args
+    } else {
+        args.trim_end_matches(SEPARATORS)
+    };
+    let mut parts = args.splitn(2, SEPARATORS);
+    let key = parts.next().filter(|k| !k.is_empty());
     let value = parts.next();
     if key.is_some_and(|k| k.len() > u16::MAX as usize)
         || value.is_some_and(|v| v.len() > MAX_VALUE)
@@ -77,7 +88,6 @@ fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()
         return writeln!(out, "ERR size");
     }
     match (command, key, value) {
-        (_, Some(""), _) => writeln!(out, "ERR syntax"),
         ("SET", Some(key), Some(value)) => {
             db.set(key, value)?;
             writeln!(out, "OK")
