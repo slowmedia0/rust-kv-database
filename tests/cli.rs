@@ -66,3 +66,19 @@ fn failed_output_preserves_the_write_without_panicking() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn stats_survive_restart() -> io::Result<()> {
+    common::with_file(|path| {
+        let dir = path.parent().unwrap();
+        let reply = session(dir, "STATS\nSET x old\nSET x new\nDELETE z\nSTATS\n")?;
+        assert_eq!(
+            reply,
+            "STATS keys=0 records=0 bytes=8\nOK\nOK\nMISSING\nSTATS keys=1 records=2 bytes=52\n"
+        );
+        let reply = session(dir, "STATS\nDELETE x\nSTATS\nCOMPACT\nSTATS\n")?;
+        assert_eq!(reply, "STATS keys=1 records=2 bytes=52\nOK\nSTATS keys=0 records=3 bytes=71\nOK\nSTATS keys=0 records=0 bytes=8\n");
+        assert_eq!(session(dir, "STATS x\n")?, "ERR syntax\n");
+        Ok(())
+    })
+}

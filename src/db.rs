@@ -3,8 +3,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stats {
+    pub keys: usize,
+    pub records: u64,
+    pub bytes: u64,
+}
+
 /// Открытый журнал и индекс смещений последних значений ключей
 pub struct Database {
+    records: u64,
     path: PathBuf,
     journal: Journal,
     index: HashMap<String, u64>,
@@ -19,8 +27,10 @@ impl Database {
         // Повторяем синхронизацию, если предыдущий запуск прервался после rename
         journal.sync_directory(&path)?;
         let mut index = HashMap::new();
+        let mut records = 0;
         // Последняя запись определяет состояние ключа
         journal.replay(|offset, record| {
+            records += 1;
             if record.value.is_some() {
                 index.insert(record.key, offset);
             } else {
@@ -28,6 +38,7 @@ impl Database {
             }
         })?;
         Ok(Self {
+            records,
             path,
             journal,
             index,
@@ -38,6 +49,7 @@ impl Database {
         // После замены файла дескриптор по-прежнему указывает на старый журнал
         self.journal.checked_size(&self.path)?;
         let offset = self.journal.append(key, value)?;
+        self.records += 1;
         Ok(offset)
     }
 
@@ -75,6 +87,15 @@ impl Database {
         keys
     }
 
+    /// В число записей входят старые значения и метки удаления
+    pub fn stats(&self) -> io::Result<Stats> {
+        Ok(Stats {
+            keys: self.index.len(),
+            records: self.records,
+            bytes: self.journal.checked_size(&self.path)?,
+        })
+    }
+
     /// Перезаписывает журнал, оставляя только последние значения
     /// При ошибке синхронизации каталога новый файл уже мог заменить старый
     pub fn compact(&mut self) -> io::Result<()> {
@@ -84,6 +105,7 @@ impl Database {
         match self.replace_journal(&mut next, &tmp) {
             Ok(index) => {
                 self.journal = next;
+                self.records = index.len() as u64;
                 self.index = index;
                 // После rename даже при ошибке синхронизации нужны уже новые смещения
                 self.journal.sync_directory(&self.path)?;

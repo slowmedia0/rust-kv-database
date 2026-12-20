@@ -139,11 +139,13 @@ fn compact_preserves_unexpected_tail() -> io::Result<()> {
             .open(path)?
             .write_all(b"REC")?;
         let before = fs::read(path)?;
+        assert!(db.stats().is_err());
         assert!(db.compact().is_err());
         assert_eq!(fs::read(path)?, before);
         drop(db);
         let mut db = Database::open(path)?;
         db.set("b", "new")?;
+        assert_eq!(db.stats()?.records, 2);
         Ok(())
     })
 }

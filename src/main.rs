@@ -68,6 +68,14 @@ fn execute(db: &mut Database, line: &str, out: &mut impl Write) -> io::Result<()
             writeln!(out, "{}", if db.delete(key)? { "OK" } else { "MISSING" })
         }
         ("KEYS", None, None) => writeln!(out, "KEYS {}", db.keys().join(" ")),
+        ("STATS", None, None) => {
+            let stats = db.stats()?;
+            writeln!(
+                out,
+                "STATS keys={} records={} bytes={}",
+                stats.keys, stats.records, stats.bytes
+            )
+        }
         ("COMPACT", None, None) => {
             db.compact()?;
             writeln!(out, "OK")
